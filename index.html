@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Registro de hábitos</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --text:#1f2937; --muted:#6b7280; --accent:#2563eb; --ok:#16a34a; --line:#e5e7eb; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  header { background:var(--accent); color:#fff; padding:16px 20px; font-size:1.25rem; font-weight:600; }
+  main { max-width:960px; margin:20px auto; padding:0 16px; display:grid; gap:16px; grid-template-columns:1fr; }
+  @media (min-width:800px){ main { grid-template-columns:1.4fr 1fr; } .full { grid-column:1 / -1; } }
+  .card { background:var(--card); border-radius:12px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
+  h2 { font-size:1rem; margin:0 0 12px; }
+  input[type=text], input[type=email], input[type=password] { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; font-size:.95rem; }
+  button { cursor:pointer; border:none; border-radius:8px; padding:9px 14px; font-size:.9rem; background:var(--accent); color:#fff; }
+  button.ghost { background:#eef2ff; color:var(--accent); }
+  button.danger { background:#fee2e2; color:#b91c1c; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .cal-head { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+  .grid { display:grid; grid-template-columns:repeat(7,1fr); gap:4px; }
+  .dow { font-size:.75rem; color:var(--muted); text-align:center; padding:4px 0; }
+  .day { min-height:52px; border-radius:8px; padding:4px; background:#fafafa; border:1px solid var(--line); cursor:pointer; text-align:left; color:var(--text); font-size:.85rem; }
+  .day.other { opacity:.35; }
+  .day.today { border-color:var(--accent); font-weight:700; }
+  .day.sel { background:#dbeafe; }
+  .day.full { background:#dcfce7; }
+  .dots { margin-top:4px; font-size:.7rem; color:var(--ok); }
+  .habit { display:flex; align-items:center; justify-content:space-between; padding:10px 0; border-bottom:1px solid var(--line); gap:8px; }
+  .habit:last-child { border-bottom:none; }
+  .habit label { display:flex; align-items:center; gap:10px; cursor:pointer; flex:1; }
+  .habit input[type=checkbox] { width:20px; height:20px; accent-color:var(--ok); }
+  .streak { font-size:.8rem; color:var(--muted); white-space:nowrap; }
+  .muted { color:var(--muted); font-size:.85rem; }
+  .toast { position:fixed; bottom:16px; left:50%; transform:translateX(-50%); background:#111827; color:#fff; padding:10px 16px; border-radius:8px; font-size:.9rem; display:none; max-width:90%; }
+  details summary { cursor:pointer; font-weight:600; font-size:1rem; }
+  .fields { display:grid; gap:8px; margin-top:12px; }
+  .fields label { font-size:.8rem; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>Registro de hábitos</header>
+
+<main>
+  <section class="card full">
+    <details>
+      <summary>Configuración de email</summary>
+      <div class="fields">
+        <label>Email de destino (debe ser el que configuraste en el servidor)</label>
+        <input type="email" id="cfgEmail" placeholder="tu@correo.com">
+        <label>Clave de la API (NOTIFY_KEY)</label>
+        <input type="password" id="cfgKey" placeholder="clave secreta">
+        <div class="row"><button id="saveCfg">Guardar configuración</button></div>
+        <p class="muted">Estos datos se guardan solo en este navegador. La clave nunca está incluida en el código de la página.</p>
+      </div>
+    </details>
+  </section>
+
+  <section class="card">
+    <h2>Calendario</h2>
+    <div class="cal-head">
+      <button class="ghost" id="prev">←</button>
+      <strong id="monthLabel"></strong>
+      <button class="ghost" id="next">→</button>
+    </div>
+    <div class="grid" id="dows"></div>
+    <div class="grid" id="days"></div>
+  </section>
+
+  <section class="card">
+    <h2 id="selLabel">Hoy</h2>
+    <div id="dayHabits"></div>
+    <div class="row" style="margin-top:12px">
+      <input type="text" id="newHabit" placeholder="Nuevo hábito, ej. Leer 20 min">
+      <button id="addHabit">Añadir</button>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const DOW = ['L','M','X','J','V','S','D'];
+const MONTHS = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'];
+const $ = id => document.getElementById(id);
+
+function load() {
+  try { const s = JSON.parse(localStorage.getItem('registroHabitos')); if (s) return s; } catch (e) {}
+  return { habits: [], done: {}, cfg: {} };
+}
+let state = load();
+function save() { localStorage.setItem('registroHabitos', JSON.stringify(state)); }
+
+const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+const todayIso = () => iso(new Date());
+let viewDate = new Date(); viewDate.setDate(1);
+let selIso = todayIso();
+
+function esc(s) { return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+function toast(msg, ms = 3000) {
+  const t = $('toast'); t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', ms);
+}
+
+function streak(habitId) {
+  let count = 0;
+  const d = new Date();
+  if (!(state.done[iso(d)] || []).includes(habitId)) d.setDate(d.getDate() - 1);
+  while ((state.done[iso(d)] || []).includes(habitId)) { count++; d.setDate(d.getDate() - 1); }
+  return count;
+}
+
+function renderCalendar() {
+  $('monthLabel').textContent = `${MONTHS[viewDate.getMonth()]} ${viewDate.getFullYear()}`;
+  $('dows').innerHTML = DOW.map(d => `<div class="dow">${d}</div>`).join('');
+  const offset = (viewDate.getDay() + 6) % 7;
+  const start = new Date(viewDate); start.setDate(1 - offset);
+  const today = todayIso();
+  const total = state.habits.length;
+  let html = '';
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(start); d.setDate(start.getDate() + i);
+    const key = iso(d);
+    const n = (state.done[key] || []).length;
+    const c = ['day'];
+    if (d.getMonth() !== viewDate.getMonth()) c.push('other');
+    if (key === today) c.push('today');
+    if (key === selIso) c.push('sel');
+    if (total > 0 && n === total) c.push('full');
+    html += `<button class="${c.join(' ')}" data-date="${key}">${d.getDate()}${n ? `<div class="dots">✔ ${n}/${total}</div>` : ''}</button>`;
+  }
+  $('days').innerHTML = html;
+  $('days').querySelectorAll('.day').forEach(b => b.onclick = () => {
+    selIso = b.dataset.date;
+    const [y, m] = selIso.split('-').map(Number);
+    if (m-1 !== viewDate.getMonth() || y !== viewDate.getFullYear()) viewDate = new Date(y, m-1, 1);
+    renderAll();
+  });
+}
+
+function renderDay() {
+  const [y, m, d] = selIso.split('-').map(Number);
+  $('selLabel').textContent = selIso === todayIso() ? 'Hoy'
+    : new Date(y, m-1, d).toLocaleDateString('es-ES', { weekday:'long', day:'numeric', month:'long' });
+  if (!state.habits.length) {
+    $('dayHabits').innerHTML = '<p class="muted">Todavía no tienes hábitos. Añade uno abajo.</p>';
+    return;
+  }
+  const doneList = state.done[selIso] || [];
+  $('dayHabits').innerHTML = state.habits.map(h => `
+    <div class="habit">
+      <label>
+        <input type="checkbox" data-id="${h.id}" ${doneList.includes(h.id) ? 'checked' : ''}>
+        <span>${esc(h.name)}</span>
+      </label>
+      <span class="streak">racha: ${streak(h.id)}</span>
+      <button class="danger" data-del="${h.id}" title="Eliminar">✕</button>
+    </div>`).join('');
+  $('dayHabits').querySelectorAll('input[type=checkbox]').forEach(cb => cb.onchange = () => toggle(cb.dataset.id, cb.checked));
+  $('dayHabits').querySelectorAll('[data-del]').forEach(b => b.onclick = () => removeHabit(b.dataset.del));
+}
+
+function renderAll() { renderCalendar(); renderDay(); }
+
+function toggle(habitId, checked) {
+  const list = (state.done[selIso] || []).filter(x => x !== habitId);
+  if (checked) list.push(habitId);
+  state.done[selIso] = list;
+  save(); renderAll();
+  if (checked) sendEmail(state.habits.find(h => h.id === habitId), selIso);
+}
+
+function removeHabit(id) {
+  state.habits = state.habits.filter(h => h.id !== id);
+  Object.keys(state.done).forEach(k => state.done[k] = state.done[k].filter(x => x !== id));
+  save(); renderAll();
+}
+
+async function sendEmail(habit, date) {
+  const c = state.cfg;
+  if (!c.email || !c.key) { toast('Configura el email y la clave en "Configuración de email".', 4000); return; }
+  const time = new Date().toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
+  try {
+    const res = await fetch('/api/notify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-api-key': c.key },
+      body: JSON.stringify({ to: c.email, habit: habit.name, date, time })
+    });
+    if (res.ok) toast(`Email enviado a ${c.email}`);
+    else if (res.status === 401) toast('Clave incorrecta.', 5000);
+    else toast('No se pudo enviar el email.', 5000);
+  } catch (e) {
+    toast('Error de conexión al enviar el email.', 5000);
+  }
+}
+
+$('prev').onclick = () => { viewDate.setMonth(viewDate.getMonth() - 1); renderCalendar(); };
+$('next').onclick = () => { viewDate.setMonth(viewDate.getMonth() + 1); renderCalendar(); };
+
+$('addHabit').onclick = () => {
+  const name = $('newHabit').value.trim();
+  if (!name) return;
+  state.habits.push({ id: 'h' + Date.now(), name: name.slice(0, 100) });
+  $('newHabit').value = '';
+  save(); renderAll();
+};
+$('newHabit').onkeydown = e => { if (e.key === 'Enter') $('addHabit').click(); };
+
+$('cfgEmail').value = state.cfg.email || '';
+$('cfgKey').value = state.cfg.key || '';
+$('saveCfg').onclick = () => {
+  state.cfg = { email: $('cfgEmail').value.trim(), key: $('cfgKey').value.trim() };
+  save(); toast('Configuración guardada');
+};
+
+renderAll();
+</script>
+</body>
+</html>
