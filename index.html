@@ -13,7 +13,7 @@
   @media (min-width:800px){ main { grid-template-columns:1.4fr 1fr; } .full { grid-column:1 / -1; } }
   .card { background:var(--card); border-radius:12px; padding:16px; box-shadow:0 1px 3px rgba(0,0,0,.08); }
   h2 { font-size:1rem; margin:0 0 12px; }
-  input[type=text], input[type=email], input[type=password] { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; font-size:.95rem; }
+  input[type=text], input[type=email], input[type=password], select { width:100%; padding:9px 10px; border:1px solid var(--line); border-radius:8px; font-size:.95rem; background:#fff; }
   button { cursor:pointer; border:none; border-radius:8px; padding:9px 14px; font-size:.9rem; background:var(--accent); color:#fff; }
   button.ghost { background:#eef2ff; color:var(--accent); }
   button.danger { background:#fee2e2; color:#b91c1c; }
@@ -37,6 +37,7 @@
   details summary { cursor:pointer; font-weight:600; font-size:1rem; }
   .fields { display:grid; gap:8px; margin-top:12px; }
   .fields label { font-size:.8rem; color:var(--muted); }
+  .report { margin-top:16px; padding-top:16px; border-top:1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -45,14 +46,17 @@
 <main>
   <section class="card full">
     <details>
-      <summary>Configuración de email</summary>
+      <summary>Configuración</summary>
       <div class="fields">
-        <label>Email de destino (debe ser el que configuraste en el servidor)</label>
+        <label>Email de destino (para los informes)</label>
         <input type="email" id="cfgEmail" placeholder="tu@correo.com">
-        <label>Clave de la API (NOTIFY_KEY)</label>
-        <input type="password" id="cfgKey" placeholder="clave secreta">
+        <label>Tipo de cuenta de Outlook</label>
+        <select id="cfgOutlook">
+          <option value="365">Universidad o empresa (Microsoft 365)</option>
+          <option value="personal">Personal (@outlook.com, @hotmail.com, @live.com)</option>
+        </select>
         <div class="row"><button id="saveCfg">Guardar configuración</button></div>
-        <p class="muted">Estos datos se guardan solo en este navegador. La clave nunca está incluida en el código de la página.</p>
+        <p class="muted">Estos datos se guardan solo en este navegador.</p>
       </div>
     </details>
   </section>
@@ -74,6 +78,11 @@
     <div class="row" style="margin-top:12px">
       <input type="text" id="newHabit" placeholder="Nuevo hábito, ej. Leer 20 min">
       <button id="addHabit">Añadir</button>
+    </div>
+    <div class="report">
+      <h2>Informe</h2>
+      <p class="muted">Genera un resumen de los últimos 30 días y lo abre en Outlook listo para enviar.</p>
+      <button class="ghost" id="sendReport">Generar informe y abrir en Outlook</button>
     </div>
   </section>
 </main>
@@ -169,7 +178,6 @@ function toggle(habitId, checked) {
   if (checked) list.push(habitId);
   state.done[selIso] = list;
   save(); renderAll();
-  if (checked) sendEmail(state.habits.find(h => h.id === habitId), selIso);
 }
 
 function removeHabit(id) {
@@ -178,22 +186,41 @@ function removeHabit(id) {
   save(); renderAll();
 }
 
-async function sendEmail(habit, date) {
+function buildReport() {
+  const today = new Date();
+  const lines = [`Informe de hábitos - ${today.toLocaleDateString('es-ES')}`, '', 'Últimos 30 días:', ''];
+  let total = 0;
+  state.habits.forEach(h => {
+    let n = 0;
+    for (let i = 0; i < 30; i++) {
+      const d = new Date(); d.setDate(today.getDate() - i);
+      if ((state.done[iso(d)] || []).includes(h.id)) n++;
+    }
+    total += n;
+    lines.push(`- ${h.name}: ${n}/30 días (racha actual: ${streak(h.id)})`);
+  });
+  if (!state.habits.length) lines.push('No tienes hábitos registrados.');
+  lines.push('', `Total de marcas en los últimos 30 días: ${total}`);
+  return lines.join('\n');
+}
+
+function sendReport() {
   const c = state.cfg;
-  if (!c.email || !c.key) { toast('Configura el email y la clave en "Configuración de email".', 4000); return; }
-  const time = new Date().toLocaleTimeString('es-ES', { hour:'2-digit', minute:'2-digit' });
-  try {
-    const res = await fetch('/api/notify', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-api-key': c.key },
-      body: JSON.stringify({ to: c.email, habit: habit.name, date, time })
-    });
-    if (res.ok) toast(`Email enviado a ${c.email}`);
-    else if (res.status === 401) toast('Clave incorrecta.', 5000);
-    else toast('No se pudo enviar el email.', 5000);
-  } catch (e) {
-    toast('Error de conexión al enviar el email.', 5000);
+  if (!c.email) {
+    toast('Configura primero el email de destino en "Configuración".', 4000);
+    return;
   }
+  const subject = `Informe de hábitos ${todayIso()}`;
+  const body = buildReport();
+  const base = c.outlook === 'personal'
+    ? 'https://outlook.live.com/mail/0/deeplink/compose'
+    : 'https://outlook.office.com/mail/deeplink/compose';
+  const url = base
+    + '?to=' + encodeURIComponent(c.email)
+    + '&subject=' + encodeURIComponent(subject)
+    + '&body=' + encodeURIComponent(body);
+  window.open(url, '_blank');
+  toast('Se ha abierto Outlook con el informe. Revísalo y pulsa Enviar.', 5000);
 }
 
 $('prev').onclick = () => { viewDate.setMonth(viewDate.getMonth() - 1); renderCalendar(); };
@@ -208,10 +235,15 @@ $('addHabit').onclick = () => {
 };
 $('newHabit').onkeydown = e => { if (e.key === 'Enter') $('addHabit').click(); };
 
+$('sendReport').onclick = sendReport;
+
 $('cfgEmail').value = state.cfg.email || '';
-$('cfgKey').value = state.cfg.key || '';
+$('cfgOutlook').value = state.cfg.outlook || '365';
 $('saveCfg').onclick = () => {
-  state.cfg = { email: $('cfgEmail').value.trim(), key: $('cfgKey').value.trim() };
+  state.cfg = {
+    email: $('cfgEmail').value.trim(),
+    outlook: $('cfgOutlook').value
+  };
   save(); toast('Configuración guardada');
 };
 
